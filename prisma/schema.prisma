@@ -1,0 +1,211 @@
+// SkillGraph 3D – Prisma Schema
+// SQLite for local dev, upgrade to PostgreSQL for production
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ============ Auth & User ============
+
+model User {
+  id            String    @id @default(cuid())
+  name          String
+  email         String    @unique
+  emailVerified DateTime?
+  password      String    // bcrypt hash
+  image         String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  // Relations
+  integrations  Integration[]
+  skills        Skill[]
+  projects      Project[]
+  certifications Certification[]
+  graphNodes    GraphNode[]
+  graphEdges    GraphEdge[]
+
+  @@map("users")
+}
+
+// ============ Integrations ============
+
+model Integration {
+  id           String   @id @default(cuid())
+  userId       String
+  platform     String   // "github" | "notion" | "certification"
+  accessToken  String?
+  refreshToken String?
+  status       String   @default("disconnected") // "connected" | "disconnected" | "error"
+  lastSynced   DateTime?
+  metadata     String?  // JSON string (SQLite has no native JSON type)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, platform])
+  @@map("integrations")
+}
+
+// ============ Skills ============
+
+model Skill {
+  id                 String   @id @default(cuid())
+  userId             String
+  name               String
+  domain             String   // "frontend", "backend", "data", etc.
+  proficiency        Int      @default(0) // 0-100
+  confidence         Float    @default(0) // extraction confidence 0-1
+  firstSeen          DateTime @default(now())
+  lastSeen           DateTime @default(now())
+  projectCount       Int      @default(0)
+  certificationCount Int      @default(0)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  user        User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  timeline    SkillTimeline[]
+  projectLinks ProjectSkill[]
+  certLinks    CertificationSkill[]
+  nodeRef     GraphNode?        @relation("SkillNode")
+
+  @@unique([userId, name])
+  @@map("skills")
+}
+
+model SkillTimeline {
+  id          String   @id @default(cuid())
+  skillId     String
+  date        DateTime
+  proficiency Int
+  source      String   // "github", "notion", "certification"
+  sourceId    String   // reference to the source record
+  createdAt   DateTime @default(now())
+
+  skill Skill @relation(fields: [skillId], references: [id], onDelete: Cascade)
+
+  @@map("skill_timelines")
+}
+
+// ============ Projects ============
+
+model Project {
+  id                String   @id @default(cuid())
+  userId            String
+  name              String
+  description       String?
+  repositoryUrl     String?
+  language          String?
+  lastUpdated       DateTime @default(now())
+  contributionCount Int      @default(0)
+  source            String   // "github" | "notion"
+  sourceId          String?  // external ID from GitHub/Notion
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  user       User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  skillLinks ProjectSkill[]
+  nodeRef    GraphNode?     @relation("ProjectNode")
+
+  @@unique([userId, sourceId, source])
+  @@map("projects")
+}
+
+model ProjectSkill {
+  id        String @id @default(cuid())
+  projectId String
+  skillId   String
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  skill   Skill   @relation(fields: [skillId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, skillId])
+  @@map("project_skills")
+}
+
+// ============ Certifications ============
+
+model Certification {
+  id              String    @id @default(cuid())
+  userId          String
+  name            String
+  issuer          String
+  dateEarned      DateTime
+  expirationDate  DateTime?
+  verificationUrl String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  user       User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  skillLinks CertificationSkill[]
+  nodeRef    GraphNode?           @relation("CertNode")
+
+  @@map("certifications")
+}
+
+model CertificationSkill {
+  id              String @id @default(cuid())
+  certificationId String
+  skillId         String
+
+  certification Certification @relation(fields: [certificationId], references: [id], onDelete: Cascade)
+  skill         Skill         @relation(fields: [skillId], references: [id], onDelete: Cascade)
+
+  @@unique([certificationId, skillId])
+  @@map("certification_skills")
+}
+
+// ============ Knowledge Graph ============
+
+model GraphNode {
+  id       String  @id @default(cuid())
+  userId   String
+  label    String
+  type     String  // "student" | "skill" | "project" | "certification" | "concept"
+  weight   Float   @default(0.5) // 0-1 scale for sizing
+  domain   String?
+  color    String?
+  metadata String? // JSON string
+  posX     Float?
+  posY     Float?
+  posZ     Float?
+
+  // Optional 1:1 links to source records
+  skillId   String?        @unique
+  projectId String?        @unique
+  certId    String?        @unique
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  skill   Skill?  @relation("SkillNode", fields: [skillId], references: [id], onDelete: SetNull)
+  project Project? @relation("ProjectNode", fields: [projectId], references: [id], onDelete: SetNull)
+  cert    Certification? @relation("CertNode", fields: [certId], references: [id], onDelete: SetNull)
+
+  edgesFrom GraphEdge[] @relation("EdgeSource")
+  edgesTo   GraphEdge[] @relation("EdgeTarget")
+
+  @@map("graph_nodes")
+}
+
+model GraphEdge {
+  id       String @id @default(cuid())
+  userId   String
+  sourceId String
+  targetId String
+  type     String // "uses" | "builds_on" | "certified_in" | "learned_at" | "depends_on" | "related_to"
+  strength Float  @default(0.5) // 0-1 scale
+  label    String?
+
+  source GraphNode @relation("EdgeSource", fields: [sourceId], references: [id], onDelete: Cascade)
+  target GraphNode @relation("EdgeTarget", fields: [targetId], references: [id], onDelete: Cascade)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([sourceId, targetId, type])
+  @@map("graph_edges")
+}
